@@ -1,0 +1,82 @@
+{% extends "base.html" %}{% block body %}
+<style>
+.hero{display:grid;gap:32px;padding:18px 0 56px}
+@media(min-width:880px){.hero{grid-template-columns:1fr 1.05fr;gap:56px;align-items:start;padding-top:40px}}
+.pair{display:block;width:100%;max-width:340px;margin:30px 0 0}
+.card{background:var(--card);border:2px solid var(--line);border-radius:var(--r-lg);padding:8px 24px 28px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips input{position:absolute;opacity:0;pointer-events:none}
+.chips label{margin:0;padding:10px 16px;border:2px solid var(--line);border-radius:var(--r-pill);font-weight:600;cursor:pointer;background:var(--paper)}
+.chips input:checked+label{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.chips input:focus-visible+label{outline:3px solid var(--sun);outline-offset:2px}
+.count{float:right;font-weight:500;color:var(--muted);font-size:14px}
+.demo-row{display:flex;gap:10px;align-items:center;margin-top:22px;font-size:15px;color:var(--muted)}
+.demo-row input{width:20px;height:20px;accent-color:var(--ink)}
+.ticket{text-align:center;padding:36px 24px 40px}
+.ticket .num{font:700 clamp(40px,10vw,64px) var(--head);letter-spacing:-.02em;margin:10px 0 6px}
+.ticket p{color:var(--muted);margin:6px auto;max-width:26em}
+</style>
+<section class="hero">
+ <div>
+  <h1>Найдите напарника для учебного проекта</h1>
+  <p class="lead">Расскажите, что умеете и кого ищете. Организатор подберёт пару и сообщит вам.</p>
+  <svg class="pair" viewBox="0 0 340 190" role="img" aria-label="Два круга, которые образуют пару">
+   <circle cx="125" cy="95" r="88" fill="var(--ink)"/><circle cx="215" cy="95" r="88" fill="var(--sun)"/>
+   <path d="M170 18.5a88 88 0 0 1 0 153 88 88 0 0 1 0-153z" fill="var(--paper)"/>
+   <text x="170" y="104" text-anchor="middle" font-family="Unbounded,sans-serif" font-weight="700" font-size="26" fill="var(--ink)">+1</text></svg>
+ </div>
+ <div class="card">
+  <div id="form">
+   <label for="author">Как вас зовут</label>
+   <input type="text" id="author" maxlength="60" autocomplete="name" placeholder="Например, Аня Смирнова">
+   <div class="err" id="e-author"></div>
+
+   <div class="lbl" id="cat-l">Какой проект</div>
+   <div class="chips" role="radiogroup" aria-labelledby="cat-l">
+    {% for c in categories %}<input type="radio" name="category" id="cat{{loop.index}}" value="{{c}}"><label for="cat{{loop.index}}">{{c}}</label>{% endfor %}
+   </div>
+   <div class="err" id="e-category"></div>
+
+   <label for="description">Навыки, кого ищете и как с вами связаться <span class="count" id="count">0 / 1000</span></label>
+   <textarea id="description" maxlength="1000" placeholder="Python и дизайн. Ищу того, кто сделает backend. Telegram: @anya"></textarea>
+   <div class="err" id="e-description"></div>
+
+   <div class="demo-row"><input type="checkbox" id="is_demo"><label for="is_demo" style="margin:0;font-weight:500">Учебная запись: не учитывать в метриках</label></div>
+   <div class="banner" id="e-_" role="alert"></div>
+   <div style="margin-top:24px"><button class="btn" id="send" type="button">Отправить анкету</button></div>
+  </div>
+  <div id="result" class="ticket" hidden role="status" aria-live="polite">
+   <span class="pill done">Анкета принята</span>
+   <div class="num" id="num"></div>
+   <p>Сохраните номер. Организатор увидит анкету в очереди и начнёт подбор пары.</p>
+   <p id="dup" hidden><b>Это повторная отправка: новая анкета не создана.</b></p>
+   <div style="margin-top:22px"><button class="btn ghost small" id="again" type="button">Отправить ещё одну</button></div>
+  </div>
+ </div>
+</section>
+<script>
+let idem = crypto.randomUUID();           // один ключ на одну анкету: двойной клик не создаст дубль
+const $=id=>document.getElementById(id), FIELDS=["author","category","description","_"];
+$("description").addEventListener("input",()=>$("count").textContent=$("description").value.length+" / 1000");
+$("send").onclick=async()=>{
+  FIELDS.forEach(k=>$("e-"+k).textContent="");
+  const cat=document.querySelector('input[name=category]:checked');
+  $("send").disabled=true; $("send").textContent="Отправляем…";
+  try{
+    const r=await fetch("/api/requests",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({author:$("author").value,category:cat?cat.value:"",description:$("description").value,
+        is_demo:$("is_demo").checked?"1":"0",idem_key:idem})});
+    const j=await r.json();
+    if(!r.ok){
+      const errs=j.errors||{}; FIELDS.forEach(k=>{if(errs[k])$("e-"+k).textContent=errs[k]});
+      const first=FIELDS.find(k=>errs[k]&&k!=="_"); if(first)(first==="category"?document.querySelector('input[name=category]'):$(first)).focus();
+      return;
+    }
+    $("form").hidden=true; $("result").hidden=false; $("num").textContent=j.number; $("dup").hidden=!j.duplicate;
+  }catch(e){$("e-_").textContent="Нет связи с сервером. Данные не потеряны: нажмите «Отправить анкету» ещё раз.";}
+  finally{$("send").disabled=false;$("send").textContent="Отправить анкету";}
+};
+$("again").onclick=()=>{idem=crypto.randomUUID();$("description").value="";$("count").textContent="0 / 1000";
+  document.querySelectorAll('input[name=category]').forEach(i=>i.checked=false);
+  $("result").hidden=true;$("form").hidden=false;$("author").focus();};
+</script>{% endblock %}

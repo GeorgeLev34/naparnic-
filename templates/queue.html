@@ -1,0 +1,39 @@
+{% extends "base.html" %}{% block body %}
+<style>
+.head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:14px;align-items:end;padding:14px 0 22px}
+.counts{display:flex;gap:8px;flex-wrap:wrap}
+.list{display:grid;gap:12px;padding-bottom:56px}
+.item{background:var(--card);border:2px solid var(--line);border-radius:var(--r-lg);padding:18px 20px;display:grid;gap:10px}
+@media(min-width:760px){.item{grid-template-columns:130px 1fr auto;align-items:center;gap:20px}}
+.item .n{font:700 20px var(--head)}.item .cat{color:var(--muted);font-weight:600;font-size:15px}
+.item .txt{white-space:pre-wrap;word-break:break-word}
+.empty{border:2px dashed var(--line);border-radius:var(--r-lg);padding:40px 20px;text-align:center;color:var(--muted)}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:12px 18px;border-radius:var(--r-pill);font-weight:600}
+</style>
+<div class="head"><div><h1 style="font-size:clamp(26px,5vw,40px)">Очередь организатора</h1></div>
+ <div class="counts">
+  <span class="pill new">Ждут: {{ rows|selectattr('status','equalto','new')|list|length }}</span>
+  <span class="pill in_progress">Подбираем: {{ rows|selectattr('status','equalto','in_progress')|list|length }}</span>
+  <span class="pill done">Пара найдена: {{ rows|selectattr('status','equalto','done')|list|length }}</span>
+ </div></div>
+<div class="list">
+{% for r in rows %}
+ <article class="item">
+  <div><div class="n">{{r.number}}</div><div class="cat">{{r.category}}{% if r.is_demo %}<span class="demo">учебная</span>{% endif %}</div></div>
+  <div class="txt">{{r.description}}</div>
+  <div>
+   {% if r.status=='new' %}<button class="btn small" onclick="st(this,'{{r.number}}','in_progress')">Подбираю</button>
+   {% elif r.status=='in_progress' %}<button class="btn small" onclick="st(this,'{{r.number}}','done')">Пара найдена</button>
+   {% else %}<span class="pill done">Пара найдена</span>{% endif %}
+  </div>
+ </article>
+{% else %}<div class="empty"><b>Анкет пока нет.</b><br>Когда студент отправит первую, она появится здесь.</div>{% endfor %}
+</div>
+<script>
+async function st(btn,n,s){btn.disabled=true;
+ try{const r=await fetch("/api/requests/"+n+"/status",{method:"POST",
+  headers:{"Content-Type":"application/json","X-Admin-Token":"{{token}}"},body:JSON.stringify({status:s})});
+  if(r.ok){location.reload();return;} throw 0;
+ }catch(e){btn.disabled=false;const t=document.createElement("div");t.className="toast";t.setAttribute("role","alert");
+  t.textContent="Не удалось сменить статус. Попробуйте ещё раз.";document.body.appendChild(t);setTimeout(()=>t.remove(),4000);}}
+</script>{% endblock %}

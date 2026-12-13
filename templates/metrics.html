@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% block body %}
+<style>
+.stats{display:grid;gap:12px;padding:14px 0 36px}
+@media(min-width:760px){.stats{grid-template-columns:1fr 1fr}}
+.stat{background:var(--card);border:2px solid var(--line);border-radius:var(--r-lg);padding:20px 22px}
+.stat .v{font:700 clamp(32px,6vw,44px) var(--head);letter-spacing:-.02em}
+.stat .k{font-weight:700;margin-top:4px}.stat .f{color:var(--muted);font-size:14px;margin-top:6px}
+.stat.key{background:var(--sun);border-color:var(--sun);color:var(--sun-ink)}.stat.key .f{color:var(--sun-ink);opacity:.8}
+.scroll{overflow-x:auto;border:2px solid var(--line);border-radius:var(--r-lg);margin-bottom:56px}
+table{width:100%;border-collapse:collapse;font-size:15px;min-width:560px}
+th,td{padding:10px 14px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:700}tr:last-child td{border-bottom:0}
+</style>
+<h1 style="font-size:clamp(26px,5vw,40px);padding-top:14px">Метрики</h1>
+<p class="lead" style="font-size:16px">Считаются по исходным записям. Учебных записей исключено: {{m.demo_records_excluded}}.</p>
+<div class="stats">
+ <div class="stat key"><div class="v">{{ m.median_minutes_to_take if m.median_minutes_to_take is not none else '—' }}</div>
+  <div class="k">Медиана минут до начала подбора</div><div class="f">median(taken_at − created_at). Главная метрика гипотезы ДЗ №3</div></div>
+ <div class="stat"><div class="v">{{m.requests_total}}</div><div class="k">Анкет без учебных</div><div class="f">COUNT(requests), где is_demo = 0</div></div>
+ <div class="stat"><div class="v">{{ m.done_share_pct ~ ' %' if m.done_share_pct is not none else '—' }}</div><div class="k">Доля анкет с найденной парой</div><div class="f">status = done / все реальные анкеты</div></div>
+ <div class="stat"><div class="v">{{ m.notification_success_pct ~ ' %' if m.notification_success_pct is not none else '—' }}</div><div class="k">Успешные Telegram-уведомления</div><div class="f">notifications.status = sent / все реальные анкеты</div></div>
+</div>
+<h2 style="margin-bottom:14px">Последние события</h2>
+<div class="scroll"><table><tr><th>Время (UTC)</th><th>Событие</th><th>Анкета</th><th>Детали</th></tr>
+{% for e in events %}<tr><td>{{e.ts}}</td><td>{{e.type}}</td><td>{{e.request_number or ''}}</td><td>{{e.details or ''}}</td></tr>
+{% else %}<tr><td colspan="4">Событий пока нет.</td></tr>{% endfor %}</table></div>
+{% endblock %}
