@@ -1,9 +1,10 @@
 """Напарник — MVP: анкеты для поиска пары на учебный проект, очередь организатора, метрики, Telegram."""
-import os, json, sqlite3, statistics, urllib.request, urllib.error, uuid
+import os, json, ssl, sqlite3, statistics, urllib.request, urllib.error, uuid
 from datetime import datetime, timezone
 from flask import Flask, request, jsonify, render_template, g, abort
 
 DB_PATH = os.environ.get("DB_PATH", "naparnik.db")
+DATABASE_URL = os.environ.get("DATABASE_URL", "")   # если задан, используется Postgres (для хостинга)
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "change-me")
 TG_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")      # хранить только в переменных окружения
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
@@ -11,29 +12,55 @@ CATEGORIES = ["Курсовая", "Хакатон", "Стартап-проект
 
 app = Flask(__name__)
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS requests(
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+SCHEMA = [
+"""CREATE TABLE IF NOT EXISTS requests(
+  id {PK},
   number TEXT UNIQUE NOT NULL,
   idem_key TEXT UNIQUE NOT NULL,
   author TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'new',      -- new (ждёт) | in_progress (подбираем) | done (пара найдена)
-  is_demo INTEGER NOT NULL DEFAULT 0,      -- 1 = учебная запись
-  created_at TEXT NOT NULL, taken_at TEXT, done_at TEXT);
-CREATE TABLE IF NOT EXISTS events(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, type TEXT NOT NULL,
-  request_number TEXT, details TEXT);
-CREATE TABLE IF NOT EXISTS notifications(
-  request_number TEXT PRIMARY KEY, status TEXT NOT NULL,  -- sent | failed | skipped_no_config
-  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, message_id TEXT, updated_at TEXT NOT NULL);
-"""
+  status TEXT NOT NULL DEFAULT 'new',
+  is_demo INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, taken_at TEXT, done_at TEXT)""",
+"""CREATE TABLE IF NOT EXISTS events(
+  id {PK}, ts TEXT NOT NULL, type TEXT NOT NULL,
+  request_number TEXT, details TEXT)""",
+"""CREATE TABLE IF NOT EXISTS notifications(
+  request_number TEXT PRIMARY KEY, status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, message_id TEXT, updated_at TEXT NOT NULL)""",
+]
+# status: new (ждёт) | in_progress (подбираем) | done (пара найдена); is_demo=1 — учебная запись
+_inited = set()
+
+class DB:
+    """Единый интерфейс к SQLite (локально) и Postgres (на хостинге)."""
+    def __init__(self):
+        self.pg = bool(DATABASE_URL)
+        if self.pg:
+            import psycopg
+            from psycopg.rows import dict_row
+            self.conn = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+            self.errors = (psycopg.Error,)
+        else:
+            self.conn = sqlite3.connect(DB_PATH); self.conn.row_factory = sqlite3.Row
+            self.errors = (sqlite3.Error,)
+        key = DATABASE_URL or DB_PATH
+        if key not in _inited:
+            pk = "SERIAL PRIMARY KEY" if self.pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+            for stmt in SCHEMA: self.conn.execute(stmt.replace("{PK}", pk))
+            self.conn.commit(); _inited.add(key)
+    def execute(self, sql, params=()):
+        if self.pg: sql = sql.replace("?", "%s")
+        return self.conn.execute(sql, params)
+    def commit(self): self.conn.commit()
+    def rollback(self): self.conn.rollback()
+    def close(self): self.conn.close()
+
 
 def now(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 def db():
     if "db" not in g:
-        g.db = sqlite3.connect(DB_PATH); g.db.row_factory = sqlite3.Row
-        g.db.executescript(SCHEMA)
+        g.db = DB()
     return g.db
 
 @app.teardown_appcontext
@@ -54,7 +81,12 @@ def send_telegram(text):
     url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
     data = json.dumps({"chat_id": TG_CHAT, "text": text}).encode()
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=10) as r:
+    try:
+        import certifi  # свежий набор сертификатов (решает ошибку на macOS)
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        ctx = ssl.create_default_context()
+    with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
         body = json.load(r)
     if not body.get("ok"): raise RuntimeError(str(body))
     return str(body["result"]["message_id"])
@@ -69,6 +101,8 @@ def notify(number):
     attempts = (row["attempts"] if row else 0) + 1
     if not (TG_TOKEN and TG_CHAT):
         status, err, mid = "skipped_no_config", "TELEGRAM_TOKEN/CHAT_ID не заданы", None
+    elif not (TG_TOKEN.isascii() and TG_CHAT.isascii()) or " " in TG_TOKEN + TG_CHAT:
+        status, err, mid = "failed", "TELEGRAM_TOKEN или CHAT_ID содержат русские буквы, «умные» кавычки или пробелы: вставьте настоящие значения", None
     else:
         try:
             mid = send_telegram(f"Новая анкета {number}: {req['category']}\n{req['description'][:200]}")
@@ -104,15 +138,19 @@ def create_request():
     if existing:  # повтор того же действия -> та же заявка
         log_event("request_duplicate", existing["number"])
         return jsonify(ok=True, number=existing["number"], duplicate=True), 200
-    number = f"Н-{d.execute('SELECT COUNT(*) FROM requests').fetchone()[0] + 1:04d}"
+    number = f"Н-{d.execute('SELECT COUNT(*) AS c FROM requests').fetchone()['c'] + 1:04d}"
     try:
         d.execute("""INSERT INTO requests(number,idem_key,author,category,description,is_demo,created_at)
                      VALUES(?,?,?,?,?,?,?)""",
                   (number, key, p["author"].strip(), p["category"], p["description"].strip(),
                    1 if str(p.get("is_demo")) in ("1", "true", "True", "on") else 0, now()))
         d.commit()
-    except sqlite3.Error as e:
-        log_event("save_failed", None, str(e))
+    except d.errors as e:
+        d.rollback()
+        again = d.execute("SELECT number FROM requests WHERE idem_key=?", (key,)).fetchone()
+        if again:  # одновременный двойной клик: вторая попытка вставки упёрлась в уникальный ключ
+            return jsonify(ok=True, number=again["number"], duplicate=True), 200
+        log_event("save_failed", None, str(e)[:200])
         return jsonify(ok=False, errors={"_": "Не удалось сохранить анкету. Попробуйте ещё раз."}), 500
     log_event("request_created", number)
     status = notify(number)
@@ -155,14 +193,14 @@ def compute_metrics():
     done = sum(1 for r in real if r["status"] == "done")
     waits = [(datetime.fromisoformat(r["taken_at"]) - datetime.fromisoformat(r["created_at"])).total_seconds() / 60
              for r in real if r["taken_at"]]
-    n_ok = d.execute("""SELECT COUNT(*) FROM notifications n JOIN requests r ON r.number=n.request_number
-                        WHERE r.is_demo=0 AND n.status='sent'""").fetchone()[0]
+    n_ok = d.execute("""SELECT COUNT(*) AS c FROM notifications n JOIN requests r ON r.number=n.request_number
+                        WHERE r.is_demo=0 AND n.status='sent'""").fetchone()["c"]
     return {
         "requests_total": total,
         "done_share_pct": round(100 * done / total, 1) if total else None,
         "median_minutes_to_take": round(statistics.median(waits), 1) if waits else None,
         "notification_success_pct": round(100 * n_ok / total, 1) if total else None,
-        "demo_records_excluded": d.execute("SELECT COUNT(*) FROM requests WHERE is_demo=1").fetchone()[0],
+        "demo_records_excluded": d.execute("SELECT COUNT(*) AS c FROM requests WHERE is_demo=1").fetchone()["c"],
     }
 
 @app.get("/api/metrics")
